@@ -214,16 +214,85 @@ func (p *Pinner) Resolve(ctx context.Context, r Ref) (Resolution, error) {
 	return res, nil
 }
 
-// Pin rewrites every pinnable uses: reference in docs to its commit SHA.
-// References are deduplicated across all documents so each unique
-// owner/repo@ref costs at most one Resolver call; cached resolutions cost
-// none. Resolution failures are collected per-ref and joined, and the cache
-// is saved even then so successful resolutions persist.
+// A lock is one SHA-pinned uses: line from a committed workflow: the
+// repository, the commit it is pinned to, and the version its comment
+// claims.
+type lock struct {
+	owner, repo string
+	res         Resolution
+}
+
+// locks collects the pins a committed workflow document already carries.
+func locks(existing []byte) []lock {
+	var out []lock
+	for _, pr := range PinnedRefs(existing) {
+		out = append(out, lock{
+			owner: pr.Ref.Owner,
+			repo:  pr.Ref.Repo,
+			res:   Resolution{SHA: pr.SHA, Version: pr.Ref.Ref},
+		})
+	}
+	return out
+}
+
+// narrows reports whether version is a release under the moving tag ref
+// (v7 -> v7.0.2, v7.1 -> v7.1.3).
+func narrows(ref, version string) bool {
+	if !shortTagRE.MatchString(ref) || !strings.HasPrefix(version, ref+".") {
+		return false
+	}
+	return numericTailRE.MatchString(version[len(ref):])
+}
+
+var numericTailRE = regexp.MustCompile(`^(\.\d+)+$`)
+
+// lockFor finds the committed pin that satisfies r: same repository, and a
+// version comment that is either r's ref itself or a release under it.
+// Whether the SHA really is that version is verification's job.
+func lockFor(r Ref, committed []lock) (Resolution, bool) {
+	for _, l := range committed {
+		if !strings.EqualFold(l.owner, r.Owner) || !strings.EqualFold(l.repo, r.Repo) {
+			continue
+		}
+		if l.res.Version == r.Ref || narrows(r.Ref, l.res.Version) {
+			return l.res, true
+		}
+	}
+	return Resolution{}, false
+}
+
+// Pin is PinLocked with no committed documents: every reference is
+// resolved through the cache or the Resolver.
 func (p *Pinner) Pin(ctx context.Context, docs [][]byte) ([][]byte, error) {
+	return p.PinLocked(ctx, docs, nil)
+}
+
+// PinLocked rewrites every pinnable uses: reference in docs to its commit
+// SHA. existing, when non-nil, holds the committed output for each doc (nil
+// entries for outputs that do not exist yet) and acts as a lockfile: a
+// reference whose committed pin still satisfies it keeps that pin instead
+// of being resolved again, so a moving tag advancing upstream does not
+// change the output. Update disables this.
+//
+// The remaining references are deduplicated across all documents so each
+// unique owner/repo@ref costs at most one Resolver call; cached resolutions
+// cost none. Resolution failures are collected per-ref and joined, and the
+// cache is saved even then so successful resolutions persist.
+func (p *Pinner) PinLocked(ctx context.Context, docs, existing [][]byte) ([][]byte, error) {
+	docPins := make([]map[string]Resolution, len(docs))
 	var order []Ref
 	seen := make(map[string]bool)
-	for _, doc := range docs {
+	for i, doc := range docs {
+		docPins[i] = make(map[string]Resolution)
+		var committed []lock
+		if !p.Update && i < len(existing) {
+			committed = locks(existing[i])
+		}
 		for _, r := range Refs(doc) {
+			if res, ok := lockFor(r, committed); ok {
+				docPins[i][r.Key()] = res
+				continue
+			}
 			if !seen[r.Key()] {
 				seen[r.Key()] = true
 				order = append(order, r)
@@ -250,7 +319,18 @@ func (p *Pinner) Pin(ctx context.Context, docs [][]byte) ([][]byte, error) {
 
 	pinned := make([][]byte, len(docs))
 	for i, doc := range docs {
-		pinned[i] = Rewrite(doc, pins)
+		for key, res := range pins {
+			if _, locked := docPins[i][key]; !locked {
+				docPins[i][key] = res
+			}
+		}
+		pinned[i] = Rewrite(doc, docPins[i])
 	}
 	return pinned, nil
+}
+
+// Moving reports whether ref can point at a different commit later: a
+// branch or a short release tag, as opposed to a full release version.
+func Moving(ref string) bool {
+	return !fullSemverRE.MatchString(ref)
 }

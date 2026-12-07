@@ -252,6 +252,86 @@ func TestVerifyPinsUnknownVersion(t *testing.T) {
 	}
 }
 
+// A moving tag advancing upstream after the workflows were committed must
+// not fail --check: the committed pins were right when written and still
+// are. Only --update-pins moves them.
+func TestCheckSurvivesUpstreamTagMove(t *testing.T) {
+	root := pinnedRepo(t)
+	movedSHA := strings.Repeat("9", 40)
+	resolver := testResolver()
+	resolver["actions/checkout@v7"] = pin.Resolution{SHA: movedSHA, Version: "v7.8.0"}
+	resolver["actions/checkout@v7.8.0"] = pin.Resolution{SHA: movedSHA, Version: "v7.8.0"}
+
+	run := func(updatePins bool) []string {
+		t.Helper()
+		// A fresh cache each time, like a CI runner.
+		pinner := &pin.Pinner{
+			Resolver: resolver,
+			Cache:    pin.Open(filepath.Join(t.TempDir(), "pins.json")),
+			Update:   updatePins,
+		}
+		workflows, err := generate(root, "kyaml")
+		if err != nil {
+			t.Fatalf("generate returned error: %v", err)
+		}
+		if err = pinWorkflows(context.Background(), pinner, workflows); err != nil {
+			t.Fatalf("pinWorkflows returned error: %v", err)
+		}
+		problems, err := check(root, workflows, false)
+		if err != nil {
+			t.Fatalf("check returned error: %v", err)
+		}
+		verifyProblems, err := verifyPins(context.Background(), pinner, root)
+		if err != nil {
+			t.Fatalf("verifyPins returned error: %v", err)
+		}
+		return append(problems, verifyProblems...)
+	}
+
+	if problems := run(false); len(problems) != 0 {
+		t.Errorf("check should pass after an upstream tag move, got %v", problems)
+	}
+	problems := run(true)
+	if len(problems) == 0 || !strings.Contains(strings.Join(problems, "\n"), movedSHA) {
+		t.Errorf("--check --update-pins should flag the moved tag, got %v", problems)
+	}
+}
+
+// A comment naming a moving ref cannot be verified once upstream moves, so
+// it is only checked on --update-pins runs.
+func TestVerifyPinsMovingComment(t *testing.T) {
+	root := pinnedRepo(t)
+	handwritten := fmt.Sprintf(
+		"name: manual\non: push\njobs:\n  x:\n    steps:\n      - uses: actions/checkout@%s # v7\n",
+		strings.Repeat("e", 40),
+	)
+	if err := os.WriteFile(
+		filepath.Join(root, workflowDir, "manual.yaml"),
+		[]byte(handwritten),
+		0o644,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	problems, err := verifyPins(context.Background(), testPinner(t), root)
+	if err != nil {
+		t.Fatalf("verifyPins returned error: %v", err)
+	}
+	if len(problems) != 0 {
+		t.Errorf("moving comment should be skipped without Update, got %v", problems)
+	}
+
+	pinner := testPinner(t)
+	pinner.Update = true
+	problems, err = verifyPins(context.Background(), pinner, root)
+	if err != nil {
+		t.Fatalf("verifyPins returned error: %v", err)
+	}
+	if len(problems) != 1 || !strings.Contains(problems[0], "manual.yaml") {
+		t.Errorf("expected 1 problem naming manual.yaml with Update, got %v", problems)
+	}
+}
+
 func TestFirstDiff(t *testing.T) {
 	got := firstDiff([]byte("a\nb\nc"), []byte("a\nX\nc"))
 	if !strings.Contains(got, "line 2") || !strings.Contains(got, `"b"`) ||

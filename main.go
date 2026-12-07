@@ -443,13 +443,22 @@ func shortSHA(sha string) string {
 }
 
 // pinWorkflows rewrites action refs in every generated workflow to commit
-// SHAs and reports any pins that moved during an --update-pins run.
+// SHAs and reports any pins that moved during an --update-pins run. The
+// committed output of each workflow acts as its lockfile: pins it already
+// carries are kept, so neither generation nor --check drifts when a moving
+// tag advances upstream.
 func pinWorkflows(ctx context.Context, pinner *pin.Pinner, workflows []Workflow) error {
 	docs := make([][]byte, len(workflows))
+	existing := make([][]byte, len(workflows))
 	for i := range workflows {
 		docs[i] = workflows[i].Data
+		data, err := os.ReadFile(workflows[i].Output)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		existing[i] = data
 	}
-	pinned, err := pinner.Pin(ctx, docs)
+	pinned, err := pinner.PinLocked(ctx, docs, existing)
 	if err != nil {
 		return err
 	}
@@ -477,6 +486,11 @@ func pinWorkflows(ctx context.Context, pinner *pin.Pinner, workflows []Workflow)
 // that version actually resolves to, catching tampered pins and lying
 // comments — in hand-written workflows too. With a warm cache this is
 // offline; resolutions it performs are cached like any other.
+//
+// A comment naming a moving ref (a branch, or a short tag like v7) is only
+// verified during an --update-pins run: that ref legitimately points
+// somewhere else once upstream moves, which says nothing about whether the
+// committed pin was right when it was written.
 func verifyPins(ctx context.Context, pinner *pin.Pinner, repoRoot string) ([]string, error) {
 	type site struct {
 		file string
@@ -499,6 +513,9 @@ func verifyPins(ctx context.Context, pinner *pin.Pinner, repoRoot string) ([]str
 				display = filepath.ToSlash(rel)
 			}
 			for _, pr := range pin.PinnedRefs(data) {
+				if !pinner.Update && pin.Moving(pr.Ref.Ref) {
+					continue
+				}
 				key := pr.Ref.Key()
 				sites[key] = append(sites[key], site{file: display, sha: pr.SHA})
 				refs[key] = pr.Ref

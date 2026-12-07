@@ -345,3 +345,113 @@ func TestPinnedRefs(t *testing.T) {
 		t.Errorf("refs[1] = %+v (tag= prefix should be stripped)", refs[1])
 	}
 }
+
+// A committed pin that still satisfies the source ref is kept as-is: the
+// moving tag having advanced upstream must not change the output.
+func TestPinLockedKeepsCommittedPin(t *testing.T) {
+	oldSHA := strings.Repeat("0", 40)
+	resolver := &fakeResolver{pins: map[string]Resolution{
+		"actions/checkout@v7": {SHA: checkoutSHA, Version: "v7.1.0"},
+	}}
+	p := &Pinner{Resolver: resolver, Cache: testCache(t)}
+	docs := [][]byte{[]byte(`      - uses: actions/checkout@v7`)}
+	existing := [][]byte{[]byte(`      - uses: actions/checkout@` + oldSHA + ` # v7.0.0`)}
+
+	pinned, err := p.PinLocked(context.Background(), docs, existing)
+	if err != nil {
+		t.Fatalf("PinLocked returned error: %v", err)
+	}
+	if resolver.calls != 0 {
+		t.Errorf("expected 0 resolver calls for a locked ref, got %d", resolver.calls)
+	}
+	if string(pinned[0]) != string(existing[0]) {
+		t.Errorf("locked pin not kept:\n got %s\nwant %s", pinned[0], existing[0])
+	}
+}
+
+// A committed pin only locks a ref it is a release of; anything else is
+// resolved afresh.
+func TestPinLockedIgnoresUnrelatedPin(t *testing.T) {
+	oldSHA := strings.Repeat("0", 40)
+	cases := map[string]string{
+		"other major":    `      - uses: actions/checkout@` + oldSHA + ` # v6.2.0`,
+		"prefix only":    `      - uses: actions/checkout@` + oldSHA + ` # v70.0.0`,
+		"not a release":  `      - uses: actions/checkout@` + oldSHA + ` # v7.evil`,
+		"other repo":     `      - uses: actions/setup-go@` + oldSHA + ` # v7.0.0`,
+		"no comment":     `      - uses: actions/checkout@` + oldSHA,
+		"missing output": ``,
+	}
+	for name, committed := range cases {
+		t.Run(name, func(t *testing.T) {
+			resolver := &fakeResolver{pins: map[string]Resolution{
+				"actions/checkout@v7": {SHA: checkoutSHA, Version: "v7.1.0"},
+			}}
+			p := &Pinner{Resolver: resolver, Cache: testCache(t)}
+			var existing [][]byte
+			if committed != "" {
+				existing = [][]byte{[]byte(committed)}
+			}
+			pinned, err := p.PinLocked(
+				context.Background(),
+				[][]byte{[]byte(`      - uses: actions/checkout@v7`)},
+				existing,
+			)
+			if err != nil {
+				t.Fatalf("PinLocked returned error: %v", err)
+			}
+			want := `      - uses: actions/checkout@` + checkoutSHA + ` # v7.1.0`
+			if string(pinned[0]) != want {
+				t.Errorf("got %s\nwant %s", pinned[0], want)
+			}
+		})
+	}
+}
+
+// Locks are per document, and refs with no comment-less fallback (branches)
+// lock on the ref itself.
+func TestPinLockedPerDocument(t *testing.T) {
+	oldSHA := strings.Repeat("0", 40)
+	branchSHA := strings.Repeat("b", 40)
+	resolver := &fakeResolver{pins: map[string]Resolution{
+		"actions/checkout@v7": {SHA: checkoutSHA, Version: "v7.1.0"},
+	}}
+	p := &Pinner{Resolver: resolver, Cache: testCache(t)}
+	docs := [][]byte{
+		[]byte(`      - uses: actions/checkout@v7` + "\n" + `      - uses: owner/tool@main`),
+		[]byte(`      - uses: actions/checkout@v7`),
+	}
+	existing := [][]byte{
+		[]byte(`      - uses: actions/checkout@` + oldSHA + ` # v7.0.0` + "\n" +
+			`      - uses: owner/tool@` + branchSHA + ` # main`),
+		nil,
+	}
+	pinned, err := p.PinLocked(context.Background(), docs, existing)
+	if err != nil {
+		t.Fatalf("PinLocked returned error: %v", err)
+	}
+	if string(pinned[0]) != string(existing[0]) {
+		t.Errorf("doc 0 should keep its locks:\n%s", pinned[0])
+	}
+	if !strings.Contains(string(pinned[1]), checkoutSHA+" # v7.1.0") {
+		t.Errorf("doc 1 has no lock and should resolve afresh:\n%s", pinned[1])
+	}
+}
+
+func TestPinLockedUpdateIgnoresLock(t *testing.T) {
+	oldSHA := strings.Repeat("0", 40)
+	resolver := &fakeResolver{pins: map[string]Resolution{
+		"actions/checkout@v7": {SHA: checkoutSHA, Version: "v7.1.0"},
+	}}
+	p := &Pinner{Resolver: resolver, Cache: testCache(t), Update: true}
+	pinned, err := p.PinLocked(
+		context.Background(),
+		[][]byte{[]byte(`      - uses: actions/checkout@v7`)},
+		[][]byte{[]byte(`      - uses: actions/checkout@` + oldSHA + ` # v7.0.0`)},
+	)
+	if err != nil {
+		t.Fatalf("PinLocked returned error: %v", err)
+	}
+	if !strings.Contains(string(pinned[0]), checkoutSHA+" # v7.1.0") {
+		t.Errorf("Update should re-resolve past the lock: %s", pinned[0])
+	}
+}

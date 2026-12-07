@@ -86,20 +86,32 @@ uses `GITHUB_TOKEN` (or `GH_TOKEN`) when set, falling back to the token a
 locally installed [`gh`](https://cli.github.com) CLI is logged in with
 (`gh auth token`); anonymous requests are rate-limited to 60/hour.
 
+The committed workflow file is the lockfile. When a generated `.yml` already
+pins an action to a release of the ref in your CUE source (`# v7.0.1` for
+`actions/checkout@v7`), that pin is kept — by generation and by `--check`
+alike — rather than resolved again. A moving tag advancing upstream therefore
+changes nothing until you ask for it; the cache and the GitHub API are only
+consulted for refs the committed file does not cover yet.
+
 - `--no-pin` skips pinning entirely.
-- `--update-pins` re-resolves every ref encountered and refreshes the cache —
-  this is how you move to a newer release of an action; cached pins never
-  expire on their own. Pins that moved are reported:
+- `--update-pins` ignores committed pins and the cache, re-resolving every
+  ref encountered — this is how you move to a newer release of an action.
+  Pins that moved are reported:
   `updated actions/checkout@v7: 3d3c42e5 → 08c6903c (v7.0.1 → v7.0.2)`.
 - `--dump` prints the global pin cache and exits.
 
-`--check` compares the pinned output, so it needs either a warm cache or
-network access (CI runners typically have `GITHUB_TOKEN` available), and it
-additionally *verifies* every committed workflow — hand-written ones
-included: any `uses:` line pinned to a SHA with a version comment is checked
-against what that version actually resolves to, catching tampered pins and
-lying comments. `--check --update-pins` also flags workflows as stale when an
-upstream tag has moved since the committed pin — useful as a scheduled audit.
+`--check` compares the pinned output and additionally *verifies* every
+committed workflow — hand-written ones included: any `uses:` line pinned to a
+SHA with a full version comment (`# v7.0.1`) is checked against what that
+version actually resolves to, catching tampered pins and lying comments. That
+needs either a warm cache or network access (CI runners typically have
+`GITHUB_TOKEN` available). A workflow that was valid when committed stays
+valid: release tags are expected not to move, and comments naming a moving
+ref (a branch, or a short tag with no release behind it) are not verified.
+
+`--check --update-pins` is the audit mode: it also flags workflows as stale
+when an upstream tag has moved since the committed pin, and verifies comments
+naming moving refs — useful on a schedule, not as a PR gate.
 
 ### Shared helpers
 
