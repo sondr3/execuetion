@@ -10,7 +10,7 @@ still supported for the main module). They must **not** also be listed in
 
 | Module                    | Version |
 | ------------------------- | ------- |
-| `cue.dev/x/githubactions` | v0.5.0  |
+| `cue.dev/x/githubactions` | v0.13.0 |
 
 ## Updating a dependency
 

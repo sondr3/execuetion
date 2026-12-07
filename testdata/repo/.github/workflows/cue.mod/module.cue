@@ -4,7 +4,7 @@ language: {
 }
 deps: {
 	"cue.dev/x/githubactions@v0": {
-		v:       "v0.5.0"
+		v:       "v0.13.0"
 		default: true
 	}
 }
