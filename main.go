@@ -13,6 +13,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -41,6 +42,26 @@ const (
 	// loader overlay.
 	embeddedDepsDir = "embedded"
 )
+
+// version is the release version, stamped at link time by GoReleaser
+// (-X main.version=…, one of its default ldflags). It stays empty in every
+// other build.
+var version string
+
+// buildVersion reports the version to show for --version: the stamped
+// release version, else the module version recorded by "go install
+// …@vX.Y.Z", else "dev" for a plain local build.
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if v := info.Main.Version; v != "" && v != "(devel)" {
+			return strings.TrimPrefix(v, "v")
+		}
+	}
+	return "dev"
+}
 
 // Exit codes: 0 ok, 1 stale/orphan (check mode), 2 evaluation error.
 const (
@@ -644,7 +665,7 @@ func main() {
 		Name:                  "execuetion",
 		Usage:                 "Generate GitHub Actions workflows from CUE",
 		Description:           "execuetion evaluates .github/workflows/*.cue against the embedded CUE module and writes the corresponding .yml files next to the sources",
-		Version:               "0.1.0",
+		Version:               buildVersion(),
 		EnableShellCompletion: true,
 		HideHelpCommand:       true,
 		Suggest:               true,
