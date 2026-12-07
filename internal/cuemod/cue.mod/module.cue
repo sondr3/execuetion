@@ -3,5 +3,13 @@
 // resolves it through a registry.
 module: "execuetion.dev"
 language: {
-	version: "v0.17.1"
+	version: "v0.18.0"
+}
+// Served from the copy embedded in the binary (see VENDOR.md), never from
+// a real registry.
+deps: {
+	"cue.dev/x/githubactions@v0": {
+		v:       "v0.13.0"
+		default: true
+	}
 }

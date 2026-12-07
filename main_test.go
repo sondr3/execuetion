@@ -415,7 +415,12 @@ func TestInitCueMod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to read written module.cue: %v", err)
 	}
-	for _, want := range []string{`module: "execuetion.dev"`, "cue.dev/x/githubactions@v0", cuemod.GithubActionsVersion} {
+	embedded, err := cuemod.Module()
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := embedded.Deps["cue.dev/x/githubactions@v0"].Version
+	for _, want := range []string{`module: "execuetion.dev"`, "cue.dev/x/githubactions@v0", version} {
 		if !strings.Contains(string(content), want) {
 			t.Errorf("module.cue missing %q:\n%s", want, content)
 		}

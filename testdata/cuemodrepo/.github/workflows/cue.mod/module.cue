@@ -1,4 +1,4 @@
 module: "conflicting.example"
 language: {
-	version: "v0.17.1"
+	version: "v0.18.0"
 }
