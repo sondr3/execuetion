@@ -65,11 +65,10 @@ func parseLine(line string) (parsedLine, bool) {
 	if q1 != q2 {
 		return parsedLine{}, false
 	}
-	at := strings.LastIndex(value, "@")
-	if at <= 0 || at == len(value)-1 {
+	path, ref, ok := strings.CutLast(value, "@")
+	if !ok || path == "" || ref == "" {
 		return parsedLine{}, false
 	}
-	path, ref := value[:at], value[at+1:]
 	if strings.HasPrefix(path, "./") || strings.HasPrefix(path, "docker://") {
 		return parsedLine{}, false
 	}

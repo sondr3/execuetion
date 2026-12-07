@@ -16,10 +16,10 @@ import (
 // and matching-refs/tags/{prefix} from tags.
 func tagServer(t *testing.T, shas map[string]string, tags []string) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.Contains(r.URL.Path, "/commits/"):
-			ref := r.URL.Path[strings.LastIndex(r.URL.Path, "/commits/")+len("/commits/"):]
+			_, ref, _ := strings.CutLast(r.URL.Path, "/commits/")
 			sha, ok := shas[ref]
 			if !ok {
 				w.WriteHeader(http.StatusNotFound)
@@ -28,7 +28,7 @@ func tagServer(t *testing.T, shas map[string]string, tags []string) *httptest.Se
 			}
 			json.NewEncoder(w).Encode(map[string]string{"sha": sha})
 		case strings.Contains(r.URL.Path, "/git/matching-refs/tags/"):
-			prefix := r.URL.Path[strings.LastIndex(r.URL.Path, "/tags/")+len("/tags/"):]
+			_, prefix, _ := strings.CutLast(r.URL.Path, "/tags/")
 			var refs []map[string]string
 			for _, tag := range tags {
 				if strings.HasPrefix(tag, prefix) {
@@ -43,13 +43,19 @@ func tagServer(t *testing.T, shas map[string]string, tags []string) *httptest.Se
 	}))
 }
 
+// testGitHub points a resolver at srv. The client must be created first:
+// a test server only learns its URL once Client is called.
+func testGitHub(srv *httptest.Server, token string) *GitHub {
+	client := srv.Client()
+	return &GitHub{BaseURL: srv.URL, Token: token, Client: client}
+}
+
 func TestGitHubResolveShortTagDiscoversFullVersion(t *testing.T) {
 	srv := tagServer(t,
 		map[string]string{"v7": checkoutSHA, "v7.0.10": checkoutSHA, "v7.0.9": setupGoSHA},
 		[]string{"v7.0.0", "v7.0.9", "v7.0.10", "v7.0.10-rc1"})
-	defer srv.Close()
 
-	g := &GitHub{BaseURL: srv.URL, Client: srv.Client()}
+	g := testGitHub(srv, "")
 	res, err := g.Resolve(context.Background(), "actions", "checkout", "v7")
 	if err != nil {
 		t.Fatalf("Resolve returned error: %v", err)
@@ -66,9 +72,8 @@ func TestGitHubResolveFullVersionMismatchedCommit(t *testing.T) {
 	srv := tagServer(t,
 		map[string]string{"v7": checkoutSHA, "v7.0.1": setupGoSHA},
 		[]string{"v7.0.1"})
-	defer srv.Close()
 
-	g := &GitHub{BaseURL: srv.URL, Client: srv.Client()}
+	g := testGitHub(srv, "")
 	res, err := g.Resolve(context.Background(), "actions", "checkout", "v7")
 	if err != nil {
 		t.Fatalf("Resolve returned error: %v", err)
@@ -80,9 +85,8 @@ func TestGitHubResolveFullVersionMismatchedCommit(t *testing.T) {
 
 func TestGitHubResolveFullSemverRef(t *testing.T) {
 	srv := tagServer(t, map[string]string{"v7.1.2": checkoutSHA}, nil)
-	defer srv.Close()
 
-	g := &GitHub{BaseURL: srv.URL, Client: srv.Client()}
+	g := testGitHub(srv, "")
 	res, err := g.Resolve(context.Background(), "actions", "checkout", "v7.1.2")
 	if err != nil {
 		t.Fatalf("Resolve returned error: %v", err)
@@ -94,9 +98,8 @@ func TestGitHubResolveFullSemverRef(t *testing.T) {
 
 func TestGitHubResolveBranchRef(t *testing.T) {
 	srv := tagServer(t, map[string]string{"main": checkoutSHA}, nil)
-	defer srv.Close()
 
-	g := &GitHub{BaseURL: srv.URL, Client: srv.Client()}
+	g := testGitHub(srv, "")
 	res, err := g.Resolve(context.Background(), "actions", "checkout", "main")
 	if err != nil {
 		t.Fatalf("Resolve returned error: %v", err)
@@ -107,7 +110,7 @@ func TestGitHubResolveBranchRef(t *testing.T) {
 }
 
 func TestGitHubResolveHeaders(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer secret" {
 			t.Errorf("Authorization = %q, want Bearer secret", got)
 		}
@@ -120,9 +123,8 @@ func TestGitHubResolveHeaders(t *testing.T) {
 		}
 		w.Write([]byte(`{"sha": "` + checkoutSHA + `"}`))
 	}))
-	defer srv.Close()
 
-	g := &GitHub{BaseURL: srv.URL, Token: "secret", Client: srv.Client()}
+	g := testGitHub(srv, "secret")
 	res, err := g.Resolve(context.Background(), "actions", "checkout", "v7")
 	if err != nil {
 		t.Fatalf("Resolve returned error: %v", err)
@@ -134,9 +136,8 @@ func TestGitHubResolveHeaders(t *testing.T) {
 
 func TestGitHubResolveNotFound(t *testing.T) {
 	srv := tagServer(t, map[string]string{}, nil)
-	defer srv.Close()
 
-	g := &GitHub{BaseURL: srv.URL, Client: srv.Client()}
+	g := testGitHub(srv, "")
 	_, err := g.Resolve(context.Background(), "actions", "checkout", "v99")
 	if err == nil {
 		t.Fatal("expected error for 404")
@@ -147,14 +148,13 @@ func TestGitHubResolveNotFound(t *testing.T) {
 }
 
 func TestGitHubResolveRateLimit(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Ratelimit-Remaining", "0")
 		w.WriteHeader(http.StatusForbidden)
 		w.Write([]byte(`{"message": "API rate limit exceeded"}`))
 	}))
-	defer srv.Close()
 
-	g := &GitHub{BaseURL: srv.URL, Client: srv.Client()}
+	g := testGitHub(srv, "")
 	_, err := g.Resolve(context.Background(), "actions", "checkout", "v7")
 	if err == nil {
 		t.Fatal("expected error for rate limit")
@@ -166,12 +166,11 @@ func TestGitHubResolveRateLimit(t *testing.T) {
 }
 
 func TestGitHubResolveInvalidSHA(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"sha": "not-a-sha"}`))
 	}))
-	defer srv.Close()
 
-	g := &GitHub{BaseURL: srv.URL, Client: srv.Client()}
+	g := testGitHub(srv, "")
 	if _, err := g.Resolve(context.Background(), "actions", "checkout", "v7"); err == nil {
 		t.Fatal("expected error for invalid SHA in response")
 	}
